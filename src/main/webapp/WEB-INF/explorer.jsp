@@ -1,32 +1,35 @@
-<%@ page contentType="text/html; charset=UTF-8" pageEncoding="UTF-8" %>
+<%@ page contentType="text/html;charset=UTF-8" language="java" %>
 <%@ taglib prefix="c" uri="http://java.sun.com/jsp/jstl/core" %>
 <%@ taglib prefix="fmt" uri="http://java.sun.com/jsp/jstl/fmt" %>
-
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Explorer</title>
+    <title>Файловый менеджер</title>
     <style>
-        a {text-decoration: none; color: #0000FF;}
-        a:visited {color: #0000FF;}
-        a:hover {color: #FF0000;}
+        a { text-decoration: none; }
+        .dir { color: blue; }
+        .file { color: green; }
+        .logout-btn { float: right; }
     </style>
 </head>
 <body>
 
-<fmt:formatDate value="${generationTime}" pattern="dd.MM.yyyy HH:mm:ss"/>
+<div class="logout-btn">
+    <a href="${pageContext.request.contextPath}/logout">Выйти</a>
+</div>
 
-<h1>${rootPath}${not empty currentPath ? currentPath.concat('/') : ''}</h1>
+<h3>Текущая папка: /${currentPath}</h3>
+<p><fmt:formatDate value="${generationTime}" pattern="dd.MM.yyyy HH:mm:ss"/></p>
+<hr/>
 
-<hr>
-
+<!-- Ссылка "Вверх" -->
 <c:if test="${parentPath != null}">
-    <p><b><a href="${pageContext.request.contextPath}/explorer/${parentPath}">🔝 Вверх</a></b></p>
+    <p><a href="${pageContext.request.contextPath}/explorer/${parentPath}">⬆ Вверх</a></p>
 </c:if>
 
-<table>
+<table border="1" cellpadding="5">
     <thead>
-        <tr><td><b>Файл</b></td><td><b>Размер</b></td><td><b>Дата</b></td></tr>
+        <tr><th>Имя</th><th>Размер</th><th>Дата изменения</th></tr>
     </thead>
     <tbody>
         <c:forEach items="${items}" var="item">
@@ -42,19 +45,15 @@
                     </c:choose>
                 </td>
                 <td>
-                    <c:choose>
-                        <c:when test="${!item.isDirectory}">${item.size} bytes</c:when>
-                    </c:choose>
+                    <c:if test="${not item.isDirectory}">${item.size} bytes</c:if>
                 </td>
                 <td><fmt:formatDate value="${item.lastModified}" pattern="dd.MM.yyyy HH:mm:ss"/></td>
             </tr>
         </c:forEach>
-
         <c:if test="${empty items}">
-            <tr><td colspan="3">Directory is empty</td></tr>
+            <tr><td colspan="3">Папка пуста</td></tr>
         </c:if>
     </tbody>
 </table>
-
 </body>
 </html>

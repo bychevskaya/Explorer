@@ -1,158 +1,138 @@
 package org.example;
 
-import javax.servlet.ServletContext;
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
+import javax.servlet.http.HttpSession;
+import java.io.*;
 import java.net.URLDecoder;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.nio.file.*;
 import java.util.*;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 public class ExplorerServlet extends HttpServlet {
-    private String rootPath;
+    private String baseDir;  // базовая папка, где лежат домашние каталоги пользователей
 
     @Override
-    public void init() throws ServletException {
-        ServletContext context = getServletContext();
-        rootPath = context.getInitParameter("explorerRootPath");
-
-        if (rootPath == null || rootPath.equals("C:/")) {
-            String os = System.getProperty("os.name").toLowerCase();
-            if (os.contains("nix") || os.contains("nux")) {
-                rootPath = System.getProperty("user.home") + "/"; // /home/username
-            } else {
-                rootPath = "C:/";
-            }
+    public void init() {
+        // Берём путь из web.xml, если нет – ставим папку filemanager в домашней директории пользователя
+        baseDir = getServletContext().getInitParameter("userHomeBase");
+        if (baseDir == null) {
+            baseDir = System.getProperty("user.home") + "/filemanager/";
         }
+        // Приводим к нормальному виду (заменяем \ на / и т.д.)
+        baseDir = Paths.get(baseDir).normalize().toString();
     }
 
     @Override
-    protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
-        Path root = Paths.get(rootPath);
-        String requestedPath = req.getPathInfo();
+    protected void doGet(HttpServletRequest req, HttpServletResponse resp)
+            throws ServletException, IOException {
+        // Проверяем, залогинен ли пользователь
+        HttpSession session = req.getSession(false);
+        UserProfile user = (session != null) ? (UserProfile) session.getAttribute("user") : null;
+        if (user == null) {
+            resp.sendRedirect(req.getContextPath() + "/login");
+            return;
+        }
 
-        if (requestedPath == null || requestedPath.equals("/")) {
-            requestedPath = "";
+        // Домашняя папка пользователя: baseDir + его логин
+        Path userRoot = Paths.get(baseDir, user.getLogin());
+        if (!Files.exists(userRoot)) {
+            Files.createDirectories(userRoot); // если нет – создаём
+        }
+
+        // Какой путь внутри home запрошен? (например, /explorer/photo/cat.jpg)
+        String pathInfo = req.getPathInfo();
+        if (pathInfo == null || pathInfo.equals("/")) {
+            pathInfo = "";
         } else {
-            requestedPath = requestedPath.substring(1);
+            pathInfo = pathInfo.substring(1); // убираем первый слеш
         }
-        requestedPath = URLDecoder.decode(requestedPath, "UTF-8");
+        pathInfo = URLDecoder.decode(pathInfo, "UTF-8");
 
-        Path fullPath = root.resolve(requestedPath);
-        if (!Files.exists(fullPath)) {
-            resp.sendError(HttpServletResponse.SC_NOT_FOUND, "Path not found: " + fullPath);
+        Path currentPath = userRoot.resolve(pathInfo).normalize();
+
+        // Проверка, что мы не вышли за пределы userRoot
+        if (!currentPath.startsWith(userRoot)) {
+            resp.sendError(HttpServletResponse.SC_FORBIDDEN, "Доступ запрещён");
             return;
         }
 
-        Path realFullPath = fullPath.toRealPath();
-        Path realRoot = root.toRealPath();
-
-        if (!realFullPath.startsWith(realRoot)) {
-            resp.sendError(HttpServletResponse.SC_FORBIDDEN, "Access Denied");
+        if (!Files.exists(currentPath)) {
+            resp.sendError(HttpServletResponse.SC_NOT_FOUND, "Путь не найден");
             return;
         }
 
-        if (Files.isRegularFile(realFullPath)) {
-            sendFile(realFullPath, resp);
+        // Если это файл – отдаём на скачивание
+        if (Files.isRegularFile(currentPath)) {
+            downloadFile(currentPath, resp);
             return;
         }
 
-        if (Files.isDirectory(realFullPath)) {
-            try (Stream<Path> dirItems = Files.list(realFullPath)) {
-                List<Path> items = dirItems.collect(Collectors.toList());
-
-                Comparator<Path> comparator = createComparators();
-                items.sort(comparator);
-
-                List<Map<String, Object>> fileList = new ArrayList<>();
-
-                for (Path item : items) {
-                    Map<String, Object> fileInfo = new HashMap<>();
-                    fileInfo.put("name", item.getFileName().toString());
-                    fileInfo.put("isDirectory", Files.isDirectory(item));
-                    fileInfo.put("isRegularFile", Files.isRegularFile(item));
-
-                    if (Files.isRegularFile(item)) {
-                        fileInfo.put("size", Files.size(item));
-                    } else {
-                        fileInfo.put("size", 0L);
-                    }
-
-                    fileInfo.put("lastModified", new Date(Files.getLastModifiedTime(item).toMillis()));
-                    fileList.add(fileInfo);
-                }
-
-                String parentPath = computeParentPath(requestedPath);
-
-                req.setAttribute("generationTime", new Date());
-                req.setAttribute("currentPath", requestedPath);
-                req.setAttribute("parentPath", parentPath);
-                req.setAttribute("items", fileList);
-                req.setAttribute("rootPath",rootPath);
-
-                req.getRequestDispatcher("/WEB-INF/explorer.jsp").forward(req, resp);
-                return;
-
-            } catch (IOException e) {
-                resp.sendError(HttpServletResponse.SC_FORBIDDEN, "Cannot read directory");
-                return;
-            }
+        // Если это папка – показываем содержимое
+        if (Files.isDirectory(currentPath)) {
+            showDirectory(currentPath, pathInfo, req, resp);
+            return;
         }
-        resp.sendError(HttpServletResponse.SC_NOT_FOUND, "Not a file or directory");
+
+        resp.sendError(HttpServletResponse.SC_NOT_FOUND);
     }
 
-    private void sendFile(Path filePath, HttpServletResponse resp) throws IOException {
-        String fileName = filePath.getFileName().toString();
-        long fileSize = Files.size(filePath);
-
+    // Отдача файла на скачивание
+    private void downloadFile(Path file, HttpServletResponse resp) throws IOException {
         resp.setContentType("application/octet-stream");
-        resp.setHeader("Content-Disposition", "attachment; filename=\"" + fileName + "\"");
-        resp.setContentLengthLong(fileSize);
-
-        try (InputStream in = Files.newInputStream(filePath);
+        resp.setHeader("Content-Disposition", "attachment; filename=\"" + file.getFileName() + "\"");
+        resp.setContentLengthLong(Files.size(file));
+        try (InputStream in = Files.newInputStream(file);
              OutputStream out = resp.getOutputStream()) {
-            byte[] buffer = new byte[8192];
-            int bytesRead;
-            while ((bytesRead = in.read(buffer)) != -1) {
-                out.write(buffer, 0, bytesRead);
+            byte[] buf = new byte[8192];
+            int len;
+            while ((len = in.read(buf)) != -1) {
+                out.write(buf, 0, len);
             }
         }
     }
 
-    private String computeParentPath(String displayPath) {
-        String parentPath;
-        if (displayPath == null || displayPath.isEmpty()) {
-            parentPath = null;
-        } else {
-            int lastSlash = displayPath.lastIndexOf('/');
+    // Показать содержимое папки
+    private void showDirectory(Path dir, String currentPathStr,
+                               HttpServletRequest req, HttpServletResponse resp)
+            throws ServletException, IOException {
+        List<Map<String, Object>> items = new ArrayList<>();
+
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
+            for (Path entry : stream) {
+                Map<String, Object> info = new HashMap<>();
+                info.put("name", entry.getFileName().toString());
+                info.put("isDirectory", Files.isDirectory(entry));
+                info.put("size", Files.isRegularFile(entry) ? Files.size(entry) : 0);
+                info.put("lastModified", new Date(Files.getLastModifiedTime(entry).toMillis()));
+                items.add(info);
+            }
+        }
+
+        // Сортировка: сначала папки, потом файлы, по имени
+        items.sort((a, b) -> {
+            if ((boolean) a.get("isDirectory") && !(boolean) b.get("isDirectory")) return -1;
+            if (!(boolean) a.get("isDirectory") && (boolean) b.get("isDirectory")) return 1;
+            return ((String) a.get("name")).compareToIgnoreCase((String) b.get("name"));
+        });
+
+        // Для навигации "вверх"
+        String parentPath = null;
+        if (currentPathStr != null && !currentPathStr.isEmpty()) {
+            int lastSlash = currentPathStr.lastIndexOf('/');
             if (lastSlash == -1) {
-                parentPath = "";
+                parentPath = "";  // перейти в корень домашней папки
             } else {
-                parentPath = displayPath.substring(0, lastSlash);
+                parentPath = currentPathStr.substring(0, lastSlash);
             }
         }
-        return parentPath;
-    }
 
-    private Comparator<Path> createComparators() {
-        Comparator<Path> byType = (a, b) -> {
-            boolean aIsDir = Files.isDirectory(a, LinkOption.NOFOLLOW_LINKS);
-            boolean bIsDir = Files.isDirectory(b, LinkOption.NOFOLLOW_LINKS);
-            if (aIsDir && !bIsDir) return -1;
-            if (!aIsDir && bIsDir) return 1;
-            return 0;
-        };
-        Comparator<Path> byName = (a, b) ->
-                a.getFileName().toString().compareToIgnoreCase(b.getFileName().toString());
-        return byType.thenComparing(byName);
+        req.setAttribute("generationTime", new Date());
+        req.setAttribute("currentPath", currentPathStr);
+        req.setAttribute("parentPath", parentPath);
+        req.setAttribute("items", items);
+
+        req.getRequestDispatcher("/WEB-INF/explorer.jsp").forward(req, resp);
     }
 }
