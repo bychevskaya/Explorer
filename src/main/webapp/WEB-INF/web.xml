@@ -8,7 +8,7 @@
     <!-- Базовая директория для домашних папок пользователей -->
     <context-param>
         <param-name>userHomeBase</param-name>
-        <param-value>C:/Users/Student/filemanager/</param-value>
+        <param-value>C:/Users/ira/filemanager/</param-value>
     </context-param>
 
     <!-- Сервлеты -->
